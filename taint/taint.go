@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/cha"
 	"golang.org/x/tools/go/ssa"
@@ -216,6 +217,15 @@ type Config struct {
 	Sinks []Sink
 	// Sanitizers is the list of functions that neutralize taint (optional)
 	Sanitizers []Sanitizer
+	// AdditionalAnalyzers are a list of other analyzers that should be run prior
+	// to the current analyzer.
+	// Their information can be extracted via AdditionalConfigFn, and then merged
+	// into the current Config.
+	AdditionalAnalyzers []*analysis.Analyzer
+	// AdditionalConfigFn is an optional function to extract data from the analyzers run
+	// before the current analyzer. This allows for additional Sources, Sinks, and Sanitizers
+	// to be detected and added to the current Config.
+	AdditionalConfigFn func(pass *analysis.Pass) *Config
 }
 
 // Analyzer performs taint analysis on SSA programs.

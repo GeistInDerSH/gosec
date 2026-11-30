@@ -47,7 +47,7 @@ func NewGosecAnalyzer(rule *RuleInfo, config *Config) *analysis.Analyzer {
 		Name:     rule.ID,
 		Doc:      rule.Description,
 		Run:      makeAnalyzerRunner(rule, config),
-		Requires: []*analysis.Analyzer{buildssa.Analyzer},
+		Requires: append([]*analysis.Analyzer{buildssa.Analyzer}, config.AdditionalAnalyzers...),
 	}
 }
 
@@ -72,8 +72,14 @@ func makeAnalyzerRunner(rule *RuleInfo, config *Config) func(*analysis.Pass) (in
 			return nil, nil // No functions to analyze - this is OK
 		}
 
+		updatedConfig := config
+		if fn := config.AdditionalConfigFn; fn != nil {
+			extraCfg := fn(pass)
+			updatedConfig = mergeConfigs(updatedConfig, extraCfg)
+		}
+
 		// Run taint analysis
-		analyzer := New(config)
+		analyzer := New(updatedConfig)
 		if !analyzer.hasSinkCalls(srcFuncs) {
 			return nil, nil
 		}
@@ -151,6 +157,29 @@ func (a *Analyzer) hasSinkCalls(funcs []*ssa.Function) bool {
 		}
 	}
 	return false
+}
+
+// mergeConfigs attempts to merge the base config given for the run, and the one generated
+// as part of the extra analysis.
+// The Config.AdditionalAnalyzers and Config.AdditionalConfigFn are retained
+// from the base Config, if it is not null.
+func mergeConfigs(base, extra *Config) *Config {
+	if base == nil && extra == nil {
+		return nil
+	} else if base == nil {
+		return extra
+	} else if extra == nil {
+		return base
+	}
+
+	return &Config{
+		Sources:             append(base.Sources, extra.Sources...),
+		Sinks:               append(base.Sinks, extra.Sinks...),
+		Sanitizers:          append(base.Sanitizers, extra.Sanitizers...),
+		AdditionalAnalyzers: base.AdditionalAnalyzers,
+		AdditionalConfigFn:  base.AdditionalConfigFn,
+	}
+
 }
 
 // newIssue creates a new gosec issue
