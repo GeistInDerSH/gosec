@@ -631,20 +631,24 @@ func (gosec *Analyzer) checkAnalyzersWithSSA(pkg *packages.Package, ssaResult *b
 	runner := errgroup.Group{}
 	runner.SetLimit(max(gosec.concurrency, 1))
 
+	analyzerResultCache := make(map[*analysis.Analyzer]any)
+	analyzerResultCache[buildssa.Analyzer] = ssaAnalyzerResult
+
 	for index, analyzer := range gosec.analyzerSet.Analyzers {
+		gosec.populateAnalysisCache(pkg, analyzer, analyzerResultCache)
+		resultOf := maps.Clone(analyzerResultCache)
+
 		runner.Go(func() error {
 			pass := &analysis.Pass{
-				Analyzer:     analyzer,
-				Fset:         pkg.Fset,
-				Files:        pkg.Syntax,
-				OtherFiles:   pkg.OtherFiles,
-				IgnoredFiles: pkg.IgnoredFiles,
-				Pkg:          pkg.Types,
-				TypesInfo:    pkg.TypesInfo,
-				TypesSizes:   pkg.TypesSizes,
-				ResultOf: map[*analysis.Analyzer]any{
-					buildssa.Analyzer: ssaAnalyzerResult,
-				},
+				Analyzer:          analyzer,
+				Fset:              pkg.Fset,
+				Files:             pkg.Syntax,
+				OtherFiles:        pkg.OtherFiles,
+				IgnoredFiles:      pkg.IgnoredFiles,
+				Pkg:               pkg.Types,
+				TypesInfo:         pkg.TypesInfo,
+				TypesSizes:        pkg.TypesSizes,
+				ResultOf:          resultOf,
 				Report:            func(d analysis.Diagnostic) {},
 				ImportObjectFact:  nil,
 				ExportObjectFact:  nil,
@@ -767,6 +771,115 @@ func (gosec *Analyzer) buildSSA(pkg *packages.Package) (*buildssa.SSA, error) {
 		return nil, fmt.Errorf("unexpected SSA analysis result type: %T", result)
 	}
 	return ssaResult, nil
+}
+
+// populateAnalysisCache attempts to run each analyzer the given analyzer requires to be run first, and
+// populate the cache.
+// Any analyzers already cached are skipped.
+func (gosec *Analyzer) populateAnalysisCache(pkg *packages.Package, analyzer *analysis.Analyzer, cache map[*analysis.Analyzer]any) {
+	for _, a := range analyzer.Requires {
+		if _, ok := cache[a]; ok {
+			continue
+		}
+
+		val, err := gosec.buildAnalyzer(pkg, a, cache)
+		if err != nil {
+			gosec.logger.Printf("Got error while trying to resolve dependent analyzer: %s", err)
+			continue
+		}
+		cache[a] = val
+	}
+}
+
+// buildAnalyzerInner ensures that any analyzers required prior to the given analysis.Analyzer
+// has been run, and the result is stored in the cache for future analyzers on the current package.
+//
+// This function skips the packages.Package validation done by buildAnalyzer. As such,
+// this function should only be called from buildAnalyzer, or when the pkg has already been
+// validated to be not-null, contain types & type info, and to not be ill-typed.
+func (gosec *Analyzer) buildAnalyzerInner(pkg *packages.Package, analyzer *analysis.Analyzer, cache map[*analysis.Analyzer]any) (any, error) {
+	defer func() {
+		if r := recover(); r != nil {
+			gosec.logger.Printf(
+				"Panic when running %s analyzer on package: %s. Panic: %v\nStack trace:\n%s",
+				analyzer.Name, pkg.Name, r, debug.Stack(),
+			)
+		}
+	}()
+
+	resultOf := make(map[*analysis.Analyzer]any)
+	for _, required := range analyzer.Requires {
+		val, ok := cache[required]
+		if !ok {
+			// This analyzer hasn't been run, so run this analyzer first
+			var err error
+			val, err = gosec.buildAnalyzerInner(pkg, required, cache)
+			if err != nil {
+				return nil, err
+			}
+			cache[required] = val
+		}
+		resultOf[required] = val
+	}
+
+	// gosec caches a slightly different value for the buildssa.Analyzer than would normally be
+	// used when just depending on it. Extract the normal value and replace the one used in the cache,
+	// so other analyzers don't need to know about Gosec internals
+	if slices.Contains(analyzer.Requires, buildssa.Analyzer) {
+		val := cache[buildssa.Analyzer]
+		ssaAnalyzerResult, ok := val.(*ssautil.SSAAnalyzerResult)
+		if !ok {
+			return nil, fmt.Errorf("ssa builder result had an unexpected type: %T", val)
+		}
+		resultOf[buildssa.Analyzer] = ssaAnalyzerResult.SSA
+	}
+
+	pass := &analysis.Pass{
+		Fset:             pkg.Fset,
+		Files:            pkg.Syntax,
+		OtherFiles:       pkg.OtherFiles,
+		IgnoredFiles:     pkg.IgnoredFiles,
+		Pkg:              pkg.Types,
+		TypesInfo:        pkg.TypesInfo,
+		TypesSizes:       pkg.TypesSizes,
+		ResultOf:         resultOf,
+		Report:           func(d analysis.Diagnostic) {},
+		ImportObjectFact: func(obj types.Object, fact analysis.Fact) bool { return false },
+		ExportObjectFact: func(obj types.Object, fact analysis.Fact) {},
+	}
+
+	pass.Analyzer = analyzer
+	result, err := analyzer.Run(pass)
+	if err != nil {
+		return nil, fmt.Errorf("running %s analysis: %w", analyzer.Name, err)
+	}
+
+	// Validate the type from the analyzer matches what it states it returns
+	typeOf := reflect.TypeOf(result)
+	if typeOf != analyzer.ResultType {
+		return nil, fmt.Errorf("unexpected %s analysis result type: %T", analyzer.Name, result)
+	}
+	return result, nil
+}
+
+// buildAnalyzer validates the packages.Package is configured as required, then runs
+// all analyzers the given analyzer depends on, including the analyzer itself.
+// The results of the analysis are cached.
+func (gosec *Analyzer) buildAnalyzer(pkg *packages.Package, analyzer *analysis.Analyzer, cache map[*analysis.Analyzer]any) (any, error) {
+	if pkg == nil {
+		return nil, ErrNilPackage
+	}
+	if pkg.Types == nil {
+		return nil, fmt.Errorf("package %s has no type information (compilation failed?)", pkg.Name)
+	}
+	if pkg.TypesInfo == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoPackageTypeInfo, pkg.Name)
+	}
+	if pkg.IllTyped {
+		return nil, fmt.Errorf("package %s has type errors, skipping SSA analysis", pkg.Name)
+	}
+
+	return gosec.buildAnalyzerInner(pkg, analyzer, cache)
 }
 
 // ParseErrors parses errors from the package and returns them as a map.
