@@ -103,6 +103,13 @@ var (
 		CWE:         "CWE-601",
 	}
 
+	LogValuerRule = taint.RuleInfo{
+		ID:          "G711",
+		Description: "Logging of potentially sensitive information",
+		Severity:    "MEDIUM",
+		CWE:         "CWE-532",
+	}
+
 	FormParsingLimitRule = taint.RuleInfo{
 		ID:          "G120",
 		Description: "Unbounded multipart form parsing can cause memory exhaustion",
@@ -170,6 +177,7 @@ var defaultAnalyzers = []AnalyzerDefinition{
 	{"G708", "Server-side template injection via taint analysis", newSSTIAnalyzer},
 	{"G709", "Unsafe deserialization of untrusted data via taint analysis", newUnsafeDeserializationAnalyzer},
 	{"G710", "Open redirect via taint analysis", newOpenRedirectAnalyzer},
+	{"G711", "Leaking of unredacted information to logs via taint analysis", newLogValuerAnalyzer},
 }
 
 // Generate the list of analyzers to use
