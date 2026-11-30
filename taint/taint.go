@@ -460,8 +460,19 @@ func (a *Analyzer) isSinkCall(call *ssa.Call) (Sink, bool) {
 		}
 	}
 
+	// The call may be indirect. Get possible functions to compare
+	// against the known sinks.
+	calleeNames := make(map[string]struct{})
+	for _, fn := range possibleCallAliases(call) {
+		calleeNames[fn.String()] = struct{}{}
+	}
+
 	// Match against configured sinks
-	for _, sink := range a.sinks {
+	for name, sink := range a.sinks {
+		if _, ok := calleeNames[name]; ok {
+			return sink, true
+		}
+
 		// Package must match
 		if sink.Package != pkg {
 			continue
@@ -481,6 +492,57 @@ func (a *Analyzer) isSinkCall(call *ssa.Call) (Sink, bool) {
 	}
 
 	return Sink{}, false
+}
+
+func possibleCallAliases(call *ssa.Call) []*ssa.Function {
+	seenValues := make(map[ssa.Value]bool)
+	seenFuncs := make(map[*ssa.Function]bool)
+	var result []*ssa.Function
+
+	var visit func(ssa.Value)
+	visit = func(value ssa.Value) {
+		if value == nil || seenValues[value] {
+			return
+		}
+		seenValues[value] = true
+
+		switch val := value.(type) {
+		case *ssa.Function:
+			if !seenFuncs[val] {
+				seenFuncs[val] = true
+				result = append(result, val)
+			}
+
+		case *ssa.MakeClosure:
+			if fn, ok := val.Fn.(*ssa.Function); ok && !seenFuncs[fn] {
+				seenFuncs[fn] = true
+				result = append(result, fn)
+			}
+
+		case *ssa.Phi:
+			for _, edge := range val.Edges {
+				visit(edge)
+			}
+
+		case *ssa.ChangeType:
+			visit(val.X)
+
+		case *ssa.Convert:
+			visit(val.X)
+
+		case *ssa.ChangeInterface:
+			visit(val.X)
+
+		case *ssa.MakeInterface:
+			visit(val.X)
+		}
+	}
+
+	if call != nil && !call.Call.IsInvoke() {
+		visit(call.Call.Value)
+	}
+
+	return result
 }
 
 // isSanitizerCall checks if a call instruction is a sanitizer.
