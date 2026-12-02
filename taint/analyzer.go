@@ -43,11 +43,16 @@ func newSinkID(sink Sink) sinkID {
 // NewGosecAnalyzer creates a golang.org/x/tools/go/analysis.Analyzer
 // compatible with gosec's analyzer framework.
 func NewGosecAnalyzer(rule *RuleInfo, config *Config) *analysis.Analyzer {
+	required := []*analysis.Analyzer{buildssa.Analyzer}
+	if config != nil {
+		required = append(required, config.AdditionalAnalyzers...)
+	}
+
 	return &analysis.Analyzer{
 		Name:     rule.ID,
 		Doc:      rule.Description,
 		Run:      makeAnalyzerRunner(rule, config),
-		Requires: append([]*analysis.Analyzer{buildssa.Analyzer}, config.AdditionalAnalyzers...),
+		Requires: required,
 	}
 }
 
