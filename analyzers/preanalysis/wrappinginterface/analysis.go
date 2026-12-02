@@ -198,7 +198,11 @@ func (a *analyzer) isSafe(ty types.Type, depth uint, seen map[types.Type]bool) (
 		safe := safeKey && safeVal
 		return safe, leaks
 	case *types.Named:
-		return a.isSafe(t.Underlying(), depth+1, seen)
+		isSafe, leaks := a.isSafe(t.Underlying(), depth+1, seen)
+		if !isSafe {
+			leaks = append(leaks, LeakyType(t.String()))
+		}
+		return isSafe, leaks
 	case *types.Pointer:
 		safe, leaks := a.isSafe(t.Elem(), depth+1, seen)
 		if !safe {

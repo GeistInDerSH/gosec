@@ -138,5 +138,9 @@ var _ = Describe("gosec analyzers", func() {
 		It("should detect open redirect via taint analysis", func() {
 			runner("G710", testutils.SampleCodeG710)
 		})
+
+		It("should detect logging of potentially sensitive information", func() {
+			runner("G711", testutils.SampleCodeG711)
+		})
 	})
 })
