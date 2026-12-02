@@ -12,32 +12,69 @@ import (
 
 // LogValuer returns a configuration for detecting misconfigured LogValuer types.
 func LogValuer() taint.Config {
+	var (
+		plainCheckedArgs     []int
+		ctxCheckedArgs       []int
+		logCheckedArgs       []int
+		methodLogCheckedArgs []int
+	)
+	plainGuards := make(map[int]taint.Guard)
+	ctxGuards := make(map[int]taint.Guard)
+	logGuards := make(map[int]taint.Guard)
+	methodLogGuards := make(map[int]taint.Guard)
+
+	guard := taint.Guard{Value: "log/slog.LogValuer", SkipWhenTypeMatches: true}
+	for i := range 100 {
+		// Skip checking the required arguments, and instead check the
+		// valid positions for values in the key-value pair slog function calls.
+		// e.g. In slog.Debug("required", "k1", v1, "k2", v2) v1 and v2 should be
+		// inspected.
+		offset := (i + 1) * 2
+
+		plainGuards[offset] = guard
+		plainCheckedArgs = append(plainCheckedArgs, offset)
+		ctxGuards[offset+1] = guard
+		ctxCheckedArgs = append(ctxCheckedArgs, offset+1)
+		logGuards[offset+2] = guard
+		logCheckedArgs = append(logCheckedArgs, offset+2)
+		methodLogGuards[offset+3] = guard
+		methodLogCheckedArgs = append(methodLogCheckedArgs, offset+3)
+	}
+
+	// Methods have the first arg as the receiver, so skip that too
+	methodGuards := ctxGuards
+	methodCheckedArgs := ctxCheckedArgs
+	methodCtxGuards := logGuards
+	methodCtxCheckedArgs := logCheckedArgs
+
 	return taint.Config{
 		Sources:    []taint.Source{},
 		Sanitizers: []taint.Sanitizer{},
 		Sinks: []taint.Sink{
 			// log/slog structured logging functions have the signature:
 			//   func Warn(msg string, args ...any)
-			{Package: "log/slog", Method: "Info"},
-			{Package: "log/slog", Method: "Warn"},
-			{Package: "log/slog", Method: "Error"},
-			{Package: "log/slog", Method: "Debug"},
-			{Package: "log/slog", Method: "InfoContext"},
-			{Package: "log/slog", Method: "WarnContext"},
-			{Package: "log/slog", Method: "ErrorContext"},
-			{Package: "log/slog", Method: "DebugContext"},
-			{Package: "log/slog", Method: "Log"},
-			{Package: "log/slog", Method: "LogAttrs"},
-			{Package: "log/slog", Receiver: "Logger", Method: "Info", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "Warn", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "Error", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "Debug", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "InfoContext", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "WarnContext", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "ErrorContext", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "DebugContext", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "Log", Pointer: true},
-			{Package: "log/slog", Receiver: "Logger", Method: "LogAttrs", Pointer: true},
+			{Package: "log/slog", Method: "Info", ArgTypeGuards: plainGuards, CheckArgs: plainCheckedArgs},
+			{Package: "log/slog", Method: "Warn", ArgTypeGuards: plainGuards, CheckArgs: plainCheckedArgs},
+			{Package: "log/slog", Method: "Error", ArgTypeGuards: plainGuards, CheckArgs: plainCheckedArgs},
+			{Package: "log/slog", Method: "Debug", ArgTypeGuards: plainGuards, CheckArgs: plainCheckedArgs},
+			{Package: "log/slog", Method: "InfoContext", ArgTypeGuards: ctxGuards, CheckArgs: ctxCheckedArgs},
+			{Package: "log/slog", Method: "WarnContext", ArgTypeGuards: ctxGuards, CheckArgs: ctxCheckedArgs},
+			{Package: "log/slog", Method: "ErrorContext", ArgTypeGuards: ctxGuards, CheckArgs: ctxCheckedArgs},
+			{Package: "log/slog", Method: "DebugContext", ArgTypeGuards: ctxGuards, CheckArgs: ctxCheckedArgs},
+			{Package: "log/slog", Method: "Log", ArgTypeGuards: logGuards, CheckArgs: logCheckedArgs},
+			// Don't check the guards, since they should all be log/slog.Attr
+			{Package: "log/slog", Method: "LogAttrs", CheckArgs: logCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "Info", Pointer: true, ArgTypeGuards: methodGuards, CheckArgs: methodCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "Warn", Pointer: true, ArgTypeGuards: methodGuards, CheckArgs: methodCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "Error", Pointer: true, ArgTypeGuards: methodGuards, CheckArgs: methodCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "Debug", Pointer: true, ArgTypeGuards: methodGuards, CheckArgs: methodCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "InfoContext", Pointer: true, ArgTypeGuards: methodCtxGuards, CheckArgs: methodCtxCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "WarnContext", Pointer: true, ArgTypeGuards: methodCtxGuards, CheckArgs: methodCtxCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "ErrorContext", Pointer: true, ArgTypeGuards: methodCtxGuards, CheckArgs: methodCtxCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "DebugContext", Pointer: true, ArgTypeGuards: methodCtxGuards, CheckArgs: methodCtxCheckedArgs},
+			{Package: "log/slog", Receiver: "Logger", Method: "Log", Pointer: true, ArgTypeGuards: methodLogGuards, CheckArgs: methodLogCheckedArgs},
+			// Don't check the guards, since they should all be log/slog.Attr
+			{Package: "log/slog", Receiver: "Logger", Method: "LogAttrs", Pointer: true, CheckArgs: methodLogCheckedArgs},
 		},
 		AdditionalAnalyzers: []*analysis.Analyzer{SlogLogValuerAnalyzer},
 		AdditionalConfigFn: func(pass *analysis.Pass) *taint.Config {

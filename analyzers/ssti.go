@@ -61,7 +61,7 @@ func SSTI() taint.Config {
 				Method:        "Execute",
 				Pointer:       true,
 				CheckArgs:     []int{2},
-				ArgTypeGuards: map[int]string{1: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{1: {Value: "net/http.ResponseWriter"}},
 			},
 			{
 				Package:       "text/template",
@@ -69,7 +69,7 @@ func SSTI() taint.Config {
 				Method:        "ExecuteTemplate",
 				Pointer:       true,
 				CheckArgs:     []int{3},
-				ArgTypeGuards: map[int]string{1: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{1: {Value: "net/http.ResponseWriter"}},
 			},
 		},
 		Sanitizers: []taint.Sanitizer{

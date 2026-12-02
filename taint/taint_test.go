@@ -100,13 +100,13 @@ var _ = Describe("Taint Analysis", func() {
 				Package:   "fmt",
 				Method:    "Fprint",
 				CheckArgs: []int{1, 2, 3},
-				ArgTypeGuards: map[int]string{
-					0: "net/http.ResponseWriter",
+				ArgTypeGuards: map[int]taint.Guard{
+					0: {Value: "net/http.ResponseWriter"},
 				},
 			}
 
 			Expect(sink.ArgTypeGuards).To(HaveLen(1))
-			Expect(sink.ArgTypeGuards[0]).To(Equal("net/http.ResponseWriter"))
+			Expect(sink.ArgTypeGuards[0]).To(Equal(taint.Guard{Value: "net/http.ResponseWriter", SkipWhenTypeMatches: false}))
 		})
 
 		It("should allow nil ArgTypeGuards to mean no type constraint", func() {
@@ -324,13 +324,13 @@ var _ = Describe("Taint Analysis", func() {
 						Package:       "fmt",
 						Method:        "Fprint",
 						CheckArgs:     []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
-						ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+						ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 					},
 					{
 						Package:       "fmt",
 						Method:        "Fprintf",
 						CheckArgs:     []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
-						ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+						ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 					},
 				},
 			}
@@ -338,7 +338,7 @@ var _ = Describe("Taint Analysis", func() {
 			Expect(xssConfig.Sinks).To(HaveLen(2))
 			for _, sink := range xssConfig.Sinks {
 				Expect(sink.ArgTypeGuards).To(HaveLen(1))
-				Expect(sink.ArgTypeGuards[0]).To(Equal("net/http.ResponseWriter"))
+				Expect(sink.ArgTypeGuards[0]).To(Equal(taint.Guard{Value: "net/http.ResponseWriter", SkipWhenTypeMatches: false}))
 			}
 		})
 

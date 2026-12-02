@@ -71,6 +71,22 @@ type Source struct {
 	IsFunc bool
 }
 
+// Guard is a constraint on the argument types for a function to be considered
+// a Sink.
+type Guard struct {
+	// Value is the required type expressed
+	// as "import/path.TypeName" (e.g. "net/http.ResponseWriter")
+	Value string
+	// SkipWhenTypeMatches allows for inverting the condition on a guard match.
+	// When true, matching the Value excludes the sink, causing
+	// it not to fire.
+	// This is useful for cases where the Value is an interface, and the Sink
+	// will automatically invoke a method,
+	// e.g. slog.Info("example", "k", v) will call slog.LogValue if v
+	// implements the slog.LogValuer interface.
+	SkipWhenTypeMatches bool
+}
+
 // Sink defines a dangerous function that should not receive tainted data.
 // Format: "(*package/path.Type).Method" or "package/path.Func"
 type Sink struct {
@@ -93,9 +109,8 @@ type Sink struct {
 	// ArgTypeGuards constrains argument types before treating a call as a sink.
 	// Key is the zero-based argument index; value is the required type expressed
 	// as "import/path.TypeName" (e.g. "net/http.ResponseWriter").
-	// The sink only fires when every guarded argument's type implements (or equals)
-	// the named interface/type. When empty, no type constraint is applied.
-	ArgTypeGuards map[int]string
+	// When empty, no type constraint is applied.
+	ArgTypeGuards map[int]Guard
 }
 
 // resolveOriginalType traces back through SSA interface-conversion instructions

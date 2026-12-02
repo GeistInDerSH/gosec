@@ -46,26 +46,26 @@ func XSS() taint.Config {
 				Package:       "fmt",
 				Method:        "Fprintf",
 				CheckArgs:     []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
-				ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 			},
 			{
 				Package:       "fmt",
 				Method:        "Fprint",
 				CheckArgs:     []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
-				ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 			},
 			{
 				Package:       "fmt",
 				Method:        "Fprintln",
 				CheckArgs:     []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
-				ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 			},
 			// io.WriteString: same rationale — only a sink when the writer is HTTP.
 			{
 				Package:       "io",
 				Method:        "WriteString",
 				CheckArgs:     []int{1},
-				ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"},
+				ArgTypeGuards: map[int]taint.Guard{0: {Value: "net/http.ResponseWriter"}},
 			},
 			// Template functions that unsafely inject untrusted content
 			{Package: "html/template", Method: "HTML"},
