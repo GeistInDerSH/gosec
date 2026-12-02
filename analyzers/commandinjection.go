@@ -22,6 +22,11 @@ import (
 
 // CommandInjection returns a configuration for detecting command injection vulnerabilities.
 func CommandInjection() taint.Config {
+	cmdCtxArgs := make([]int, 100)
+	for i := range 100 { // ctx is the first argument
+		cmdCtxArgs[i] = i + 1
+	}
+
 	return taint.Config{
 		Sources: []taint.Source{
 			// Type sources: tainted when received as parameters
@@ -37,7 +42,7 @@ func CommandInjection() taint.Config {
 			// Detect at command creation, not execution (avoids double detection)
 			{Package: "os/exec", Method: "Command"},
 			// CommandContext takes ctx first: name is arg 1, argv slice is arg 2.
-			{Package: "os/exec", Method: "CommandContext", CheckArgs: []int{1, 2}},
+			{Package: "os/exec", Method: "CommandContext", CheckArgs: cmdCtxArgs},
 			{Package: "os", Method: "StartProcess"},
 			{Package: "syscall", Method: "Exec"},
 			{Package: "syscall", Method: "ForkExec"},

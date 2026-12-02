@@ -13,6 +13,8 @@ package taint
 import (
 	"go/token"
 	"go/types"
+	"iter"
+	"slices"
 	"sort"
 	"strings"
 
@@ -129,8 +131,91 @@ func resolveOriginalType(v ssa.Value) types.Type {
 	return v.Type()
 }
 
+// variadicStores returns a lazy iterator over stores into the variadic portion
+// of a call. Each iteration yields the zero-based argument index and the
+// corresponding *ssa.Store instruction.
+//
+// If the given call is not a variadic function, the iterator will contain
+// no elements.
+func variadicStores(call ssa.CallCommon) iter.Seq2[int, *ssa.Store] {
+	return func(yield func(int, *ssa.Store) bool) {
+		sig := call.Signature()
+		if sig == nil {
+			return
+		}
+		if !sig.Variadic() {
+			return
+		}
+		args := call.Args
+		if len(args) == 0 {
+			return
+		}
+		slice, ok := args[len(args)-1].(*ssa.Slice)
+		if !ok {
+			return
+		}
+		alloc, ok := slice.X.(*ssa.Alloc)
+		if !ok {
+			return
+		}
+		refs := alloc.Referrers()
+		if refs == nil {
+			return
+		}
+
+		nonVarargCount := len(args) - 1
+		for _, ref := range *refs {
+			indexAddr, ok := ref.(*ssa.IndexAddr)
+			if !ok {
+				continue
+			}
+			constIdx, ok := indexAddr.Index.(*ssa.Const)
+			if !ok {
+				continue
+			}
+			index := constIdx.Int64() + int64(nonVarargCount)
+			for _, indexRef := range *indexAddr.Referrers() {
+				store, ok := indexRef.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				if !yield(int(index), store) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// matchesGuard checks whether an argument's type satisfies a sink's type guard.
+//
+// See guardsSatisfied for more information on what specific interface and type
+// guards exist and how they are checked.
+func matchesGuard(argType types.Type, requiredTypePath string, prog *ssa.Program) bool {
+	required := lookupNamedType(requiredTypePath, prog)
+	if required == nil {
+		return false
+	}
+
+	iface, isIface := required.Underlying().(*types.Interface)
+	if isIface {
+		// Interface guard: accept if argType or *argType implements iface.
+		if !types.Implements(argType, iface) &&
+			!types.Implements(types.NewPointer(argType), iface) {
+			return false
+		}
+	} else {
+		// Concrete-type guard: require exact named-type identity.
+		if !types.Identical(argType, required) &&
+			!types.Identical(argType, types.NewPointer(required)) {
+			return false
+		}
+	}
+	return true
+}
+
 // guardsSatisfied returns true when every ArgTypeGuard declared in sink is
-// satisfied by the concrete SSA argument types present in args.
+// satisfied by the concrete SSA argument types present in ssa Call args.
 //
 // Interface guards are checked with types.Implements (handles pointer receivers
 // and embedding). Concrete-type guards require exact types.Identical match.
@@ -139,37 +224,51 @@ func resolveOriginalType(v ssa.Value) types.Type {
 // Argument types are resolved through ChangeInterface/MakeInterface so that
 // an http.ResponseWriter passed where io.Writer is expected is still recognised
 // as implementing http.ResponseWriter.
-func guardsSatisfied(args []ssa.Value, sink Sink, prog *ssa.Program) bool {
+func guardsSatisfied(call ssa.CallCommon, sink Sink, prog *ssa.Program) bool {
 	if len(sink.ArgTypeGuards) == 0 {
 		return true
 	}
 	if prog == nil {
-		return true // no program to resolve types against; skip guard
+		return true
 	}
-	for argIdx, requiredTypePath := range sink.ArgTypeGuards {
-		if argIdx >= len(args) {
+
+	args := call.Args
+	if len(args) == 0 {
+		return false
+	}
+
+	// Check the required arguments
+	for guardIdx, requiredTypePath := range sink.ArgTypeGuards {
+		if guardIdx >= len(args) {
+			break
+		}
+		argType := resolveOriginalType(args[guardIdx])
+		matches := matchesGuard(argType, requiredTypePath.Value, prog)
+		if matches == requiredTypePath.SkipWhenTypeMatches {
 			return false
 		}
-		// Resolve back through implicit interface conversions.
-		argType := resolveOriginalType(args[argIdx])
-		required := lookupNamedType(requiredTypePath, prog)
-		if required == nil {
-			// Type not found in the program — the guard cannot be satisfied.
-			return false
+	}
+
+	// Check the variadic arguments
+	for argIdx, store := range variadicStores(call) {
+		storeVal := store.Val
+		if iface, ok := storeVal.(*ssa.MakeInterface); ok {
+			storeVal = iface.X
 		}
-		iface, isIface := required.Underlying().(*types.Interface)
-		if isIface {
-			// Interface guard: accept if argType or *argType implements iface.
-			if !types.Implements(argType, iface) &&
-				!types.Implements(types.NewPointer(argType), iface) {
+		valueType := resolveOriginalType(storeVal)
+		if ptr, ok := valueType.(*types.Pointer); ok {
+			valueType = ptr.Elem()
+		}
+
+		for guardIdx, requiredTypePath := range sink.ArgTypeGuards {
+			if argIdx != guardIdx {
+				continue
+			}
+			matches := matchesGuard(valueType, requiredTypePath.Value, prog)
+			if matches && requiredTypePath.SkipWhenTypeMatches {
 				return false
 			}
-		} else {
-			// Concrete-type guard: require exact named-type identity.
-			if !types.Identical(argType, required) &&
-				!types.Identical(argType, types.NewPointer(required)) {
-				return false
-			}
+			return true
 		}
 	}
 	return true
@@ -386,40 +485,79 @@ func (a *Analyzer) analyzeFunctionSinks(fn *ssa.Function) []Result {
 
 			// Apply ArgTypeGuards: skip this sink if argument type constraints
 			// are not satisfied (e.g. writer is not http.ResponseWriter).
-			if !guardsSatisfied(call.Call.Args, sink, a.prog) {
+			if !guardsSatisfied(call.Call, sink, a.prog) {
 				continue
 			}
 
-			// Determine which arguments to check for taint
-			var argsToCheck []ssa.Value
-
-			if len(sink.CheckArgs) > 0 {
-				// Sink specifies which argument positions to check
-				for _, idx := range sink.CheckArgs {
-					if idx < len(call.Call.Args) {
-						argsToCheck = append(argsToCheck, call.Call.Args[idx])
-					}
-				}
-			} else {
-				// No CheckArgs specified: check all arguments
-				argsToCheck = call.Call.Args
-			}
-
-			// Check if any of the specified arguments are tainted
-			for _, arg := range argsToCheck {
-				if a.isTainted(arg, fn, make(map[ssa.Value]bool), 0) {
-					results = append(results, Result{
-						Sink:    sink,
-						SinkPos: call.Pos(),
-						Path:    a.buildPath(fn),
-					})
-					break
-				}
+			if a.hasTaintedCallArg(fn, call.Call, sink) {
+				results = append(results, Result{
+					Sink:    sink,
+					SinkPos: call.Pos(),
+					Path:    a.buildPath(fn),
+				})
 			}
 		}
 	}
 
 	return results
+}
+
+// hasTaintedCallArg checks all arguments to the given call to see if any of
+// them are tainted.
+//
+// When Sink.CheckArgs is not nil, only those arguments are checked, otherwise
+// all arguments are checked.
+func (a *Analyzer) hasTaintedCallArg(fn *ssa.Function, call ssa.CallCommon, sink Sink) bool {
+	args := call.Args
+	if len(args) == 0 {
+		return false
+	}
+
+	var argsToCheck []ssa.Value
+
+	var nonVarArgs []ssa.Value
+	if sig := call.Signature(); sig == nil {
+		nonVarArgs = args
+	} else if sig.Variadic() {
+		nonVarArgs = args[:len(args)-1]
+	} else {
+		nonVarArgs = args
+	}
+
+	if len(sink.CheckArgs) > 0 {
+		// Sink specifies which argument positions to check
+		for _, idx := range sink.CheckArgs {
+			if idx >= len(nonVarArgs) {
+				break
+			}
+			argsToCheck = append(argsToCheck, nonVarArgs[idx])
+		}
+	} else {
+		// No CheckArgs specified: check all arguments
+		argsToCheck = nonVarArgs
+	}
+
+	// Check the non-variable arguments
+	for _, arg := range argsToCheck {
+		if a.isTainted(arg, fn, make(map[ssa.Value]bool), 0) {
+			return true
+		}
+	}
+
+	// Check if any of the vararg values are tainted.
+	// This covers simple cases where the function is passed multiple arguments, but does
+	// not search for more complex argument unpacking.
+	// e.g. slog.Debug("msg", "k1", v1, "k2", v2) can be checked, while
+	//      slog.Debug("msg", args...) is not
+	for argIdx, store := range variadicStores(call) {
+		if sink.CheckArgs != nil && !slices.Contains(sink.CheckArgs, argIdx) {
+			continue
+		}
+		if a.isTainted(store.Val, fn, make(map[ssa.Value]bool), 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // isSinkCall checks if a call instruction is a sink and returns the sink info.

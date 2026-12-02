@@ -320,17 +320,39 @@ func TestLookupNamedTypeMemberNotInScope(t *testing.T) {
 
 // ── guardsSatisfied ───────────────────────────────────────────────────────────
 
-func TestGuardsSatisfiedEmptyGuards(t *testing.T) {
+func dummyCaller(t *testing.T, prog *ssa.Program, args []ssa.Value) ssa.CallCommon {
+	t.Helper()
+	if prog == nil {
+		t.Error("Cannot construct a caller with a nil program")
+	}
+
+	return ssa.CallCommon{
+		Value: prog.NewFunction(
+			"dummy",
+			types.NewSignatureType(
+				nil, nil, nil,
+				types.NewTuple(),
+				types.NewTuple(),
+				false,
+			),
+			"test",
+		),
+		Method: nil,
+		Args:   args,
+	}
+}
+
+func TestGuardsSatisfiedEmptyGuardsV(t *testing.T) {
 	t.Parallel()
-	if !guardsSatisfied(nil, Sink{}, nil) {
+	if !guardsSatisfied(ssa.CallCommon{}, Sink{}, nil) {
 		t.Fatal("expected true for empty ArgTypeGuards")
 	}
 }
 
 func TestGuardsSatisfiedNilProg(t *testing.T) {
 	t.Parallel()
-	sink := Sink{ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"}}
-	if !guardsSatisfied(nil, sink, nil) {
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "net/http.ResponseWriter"}}}
+	if !guardsSatisfied(ssa.CallCommon{}, sink, nil) {
 		t.Fatal("expected true when prog is nil")
 	}
 }
@@ -338,9 +360,10 @@ func TestGuardsSatisfiedNilProg(t *testing.T) {
 func TestGuardsSatisfiedArgIdxOutOfRange(t *testing.T) {
 	t.Parallel()
 	prog := ssa.NewProgram(token.NewFileSet(), 0)
-	sink := Sink{ArgTypeGuards: map[int]string{0: "net/http.ResponseWriter"}}
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "net/http.ResponseWriter"}}}
 	// Guard requires arg at index 0 but args slice is empty.
-	if guardsSatisfied([]ssa.Value{}, sink, prog) {
+	call := dummyCaller(t, prog, []ssa.Value{})
+	if guardsSatisfied(call, sink, prog) {
 		t.Fatal("expected false when arg index is out of range")
 	}
 }
@@ -350,9 +373,10 @@ func TestGuardsSatisfiedRequiredTypeNotFound(t *testing.T) {
 	prog := ssa.NewProgram(token.NewFileSet(), 0)
 	// Guard refers to a type that is not present in the program.
 	// The guard must not be satisfied.
-	sink := Sink{ArgTypeGuards: map[int]string{0: "missing/pkg.Type"}}
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "missing/pkg.Type"}}}
 	arg := ssa.NewConst(constant.MakeString("x"), types.Typ[types.String])
-	if guardsSatisfied([]ssa.Value{arg}, sink, prog) {
+	call := dummyCaller(t, prog, []ssa.Value{arg})
+	if guardsSatisfied(call, sink, prog) {
 		t.Fatal("expected false when required type is not found")
 	}
 }
@@ -374,8 +398,9 @@ func TestGuardsSatisfiedInterfaceNotSatisfied(t *testing.T) {
 	prog.CreatePackage(pkg, nil, nil, false)
 
 	arg := ssa.NewConst(constant.MakeString("x"), types.Typ[types.String])
-	sink := Sink{ArgTypeGuards: map[int]string{0: "io.Closer"}}
-	if guardsSatisfied([]ssa.Value{arg}, sink, prog) {
+	call := dummyCaller(t, prog, []ssa.Value{arg})
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "io.Closer"}}}
+	if guardsSatisfied(call, sink, prog) {
 		t.Fatal("expected false when arg type does not implement required interface")
 	}
 }
@@ -395,8 +420,9 @@ func TestGuardsSatisfiedEmptyInterfaceSatisfied(t *testing.T) {
 	prog.CreatePackage(pkg, nil, nil, false)
 
 	arg := ssa.NewConst(constant.MakeString("x"), types.Typ[types.String])
-	sink := Sink{ArgTypeGuards: map[int]string{0: "any/pkg.AnyType"}}
-	if !guardsSatisfied([]ssa.Value{arg}, sink, prog) {
+	call := dummyCaller(t, prog, []ssa.Value{arg})
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "any/pkg.AnyType"}}}
+	if !guardsSatisfied(call, sink, prog) {
 		t.Fatal("expected true when arg implements empty interface")
 	}
 }
@@ -414,9 +440,10 @@ func TestGuardsSatisfiedConcreteTypeNotSatisfied(t *testing.T) {
 	prog.CreatePackage(pkg, nil, nil, false)
 
 	arg := ssa.NewConst(constant.MakeString("x"), types.Typ[types.String])
-	sink := Sink{ArgTypeGuards: map[int]string{0: "myapp.MyStruct"}}
+	call := dummyCaller(t, prog, []ssa.Value{arg})
+	sink := Sink{ArgTypeGuards: map[int]Guard{0: {Value: "myapp.MyStruct"}}}
 	// string != myapp.MyStruct and string != *myapp.MyStruct → guard not satisfied.
-	if guardsSatisfied([]ssa.Value{arg}, sink, prog) {
+	if guardsSatisfied(call, sink, prog) {
 		t.Fatal("expected false when arg type does not match required concrete type")
 	}
 }
